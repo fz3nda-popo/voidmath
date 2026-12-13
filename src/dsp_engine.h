@@ -19,7 +19,12 @@ struct Grain {
     float pitchOffset = 0.0f;
 };
 
-// Простой стерео State-Variable фильтр (SVF)
+struct WavInfo {
+    std::string name;
+    int sampleRate = 44100;
+    float durationSec = 0.0f;
+};
+
 struct StereoSVF {
     float ic1eqL = 0.0f, ic2eqL = 0.0f;
     float ic1eqR = 0.0f, ic2eqR = 0.0f;
@@ -31,7 +36,6 @@ struct StereoSVF {
     void process(float& inL, float& inR, float cutoffHz, float res, int type, float sampleRate);
 };
 
-// Компактный ревербератор Шрёдера с Shimmer-петлёй
 class DarkShimmerReverb {
 public:
     DarkShimmerReverb();
@@ -54,10 +58,10 @@ private:
     int apIdxL_[NUM_ALLPASS] = {0};
     int apIdxR_[NUM_ALLPASS] = {0};
 
-    // Буфер октавного шиммера
     std::vector<float> shimmerBuf_;
     double shimmerRead_ = 0.0;
     int shimmerWrite_ = 0;
+    float shimLpState_ = 0.0f;
     float dcX1_ = 0.0f, dcY1_ = 0.0f;
 };
 
@@ -65,7 +69,6 @@ class DspEngine {
 public:
     DspEngine();
 
-    // Потокобезопасный доступ к параметрам из UI и Audio-потока
     void setParam(int id, float value);
     float getParam(int id) const;
     void adjustParam(int id, int dir, bool fine = false);
@@ -74,7 +77,9 @@ public:
     void triggerReseed();
     void toggleFreeze();
     void resetAttractor();
-    void smartRandomize(int onlyTab = -1); // -1 = все параметры, 0..3 = только вкладка
+    void smartRandomize(int onlyTab = -1); // Плавный 3-секундный морфинг
+    bool isMorphing() const { return fadePhase_.load() != 0; }
+
     void adjustMasterVolume(float delta);
     float getMasterVolume() const { return masterVolume_.load(); }
     void toggleHold() { holdActive_.store(!holdActive_.load()); }
@@ -82,13 +87,14 @@ public:
 
     // Работа с WAV и пресетами
     void scanWavFiles(const std::string& folder = "samples");
-    const std::vector<std::string>& getWavNames() const { return wavNames_; }
+    const std::vector<WavInfo>& getWavList() const { return wavList_; }
     std::string getCurrentWavName() const;
+    void selectWavFile(int index);
 
     void initDefaultPresets();
     void savePresetsToFile(const std::string& path = "voidmath.dat");
     bool loadPresetsFromFile(const std::string& path = "voidmath.dat");
-    void loadPreset(int slot);
+    void loadPreset(int slot, bool smoothFade = true);
     void savePreset(int slot);
     int getCurrentSlot() const { return currentSlot_; }
     const SynthPreset& getPresetInfo(int slot) const;
@@ -100,17 +106,24 @@ public:
     void copyVisualState(VisualState& dst);
     float getCpuLoad() const { return cpuLoad_.load(); }
 
-    // Форматирование имени и значения параметра для UI
     static const char* getParamName(int id);
     void formatParamValue(int id, char* outBuf, size_t bufSize) const;
 
 private:
     std::atomic<float> params_[PARAM_COUNT];
     float smoothParams_[PARAM_COUNT];
-    std::atomic<float> masterVolume_{0.80f};
+    std::atomic<float> masterVolume_{0.75f};
     std::atomic<bool> holdActive_{true};
     std::atomic<bool> reseedRequest_{true};
     std::atomic<float> cpuLoad_{0.0f};
+
+    // Плавный переход (3 сек: 1.5с затухание -> смена -> 1.5с нарастание)
+    // 0 = IDLE, 1 = FADE_OUT, 2 = FADE_IN
+    std::atomic<int> fadePhase_{2};
+    float fadeGain_ = 0.0f; // Стартуем с 0.0f для мягкого Fade-In при запуске
+    int pendingAction_ = 0; // 0 = NONE, 1 = RANDOM, 2 = LOAD_PRESET
+    int pendingTab_ = -1;
+    int pendingSlot_ = 0;
 
     // Кольцевой буфер гранулятора
     std::vector<float> ringBuf_;
@@ -118,20 +131,22 @@ private:
     float fbSample_ = 0.0f;
     float dcInPrev_ = 0.0f, dcOutPrev_ = 0.0f;
 
-    // Внутренний источник звука (4 дрон-осциллятора + FM)
+    // Внутренний источник звука
     double oscPhases_[4] = {0.0, 0.25, 0.5, 0.75};
     double fmModPhase_ = 0.0;
     float noiseLp_ = 0.0f;
     int autoFreezeCounter_ = 0;
 
     // Загруженные WAV сэмплы
-    std::vector<std::string> wavNames_;
+    std::vector<WavInfo> wavList_;
     std::vector<std::vector<float>> wavBuffers_;
     double wavPlayPos_ = 0.0;
 
     // Пул гранул и спавнер
     Grain grains_[MAX_GRAINS];
     double spawnAccum_ = 0.0;
+    float antiAliasL_ = 0.0f;
+    float antiAliasR_ = 0.0f;
 
     // Математика и эффекты
     MathEngine math_;
@@ -148,6 +163,8 @@ private:
     VisualState vis_;
     int visDownsampleCounter_ = 0;
 
+    void applyRandomImmediate(int onlyTab);
+    void applyPresetImmediate(int slot);
     float generateSourceSample(float rootMidi, int chordType, int srcType, int wavIdx);
     void spawnGrain(float posMod, float pitchMod, float panMod, float densMod);
     float readRingInterpolated(double pos, int activeLen) const;
