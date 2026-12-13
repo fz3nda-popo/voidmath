@@ -49,7 +49,7 @@ void StereoSVF::process(float& inL, float& inR, float cutoffHz, float res, int t
 }
 
 // ============================================================================
-// DarkShimmerReverb
+// DarkShimmerReverb (с чистым двухголовочным кроссфейд-шиммером без песка)
 // ============================================================================
 DarkShimmerReverb::DarkShimmerReverb() {
     static const int combLensL[NUM_COMBS] = {1557, 1617, 1491, 1422};
@@ -80,6 +80,7 @@ void DarkShimmerReverb::clear() {
     }
     std::fill(shimmerBuf_.begin(), shimmerBuf_.end(), 0.0f);
     dcX1_ = dcY1_ = 0.0f;
+    shimmerRead_ = 0.0;
 }
 
 void DarkShimmerReverb::process(float& inL, float& inR, float space, float damp, float shimmer, float mix) {
@@ -87,29 +88,49 @@ void DarkShimmerReverb::process(float& inL, float& inR, float space, float damp,
     if (wetMix <= 0.001f) return;
 
     float feedback = 0.72f + std::clamp(space, 0.0f, 1.0f) * 0.23f; // max 0.95
-    float dampVal  = 0.15f + std::clamp(damp, 0.0f, 1.0f) * 0.70f;
-    float shimAmt  = std::clamp(shimmer, 0.0f, 1.0f) * 0.42f;
+    float dampVal  = 0.18f + std::clamp(damp, 0.0f, 1.0f) * 0.68f;
+    float shimAmt  = std::clamp(shimmer, 0.0f, 1.0f) * 0.38f;
 
-    // Октавный питч-шифтер вверх (+12 st) для shimmer-подмеса
+    // Двухголовочный (Dual-Tap) октавный питч-шифтер с фазовым сдвигом 180°
+    // Полностью устраняет щелчки и песок при пересечении пишущей головки
     int shimSize = static_cast<int>(shimmerBuf_.size());
     float monoIn = 0.5f * (inL + inR);
     shimmerBuf_[shimmerWrite_] = monoIn;
+
+    // Фаза питч-шифтера (0..1) для двух головок со сдвигом 0.5
+    shimmerRead_ += 1.0 / 4096.0;
+    if (shimmerRead_ >= 1.0) shimmerRead_ -= 1.0;
+
+    auto readDualTap = [&](double ph) -> float {
+        double delaySamples = (1.0 - ph) * 4096.0 + 64.0;
+        double rPos = static_cast<double>(shimmerWrite_) - delaySamples;
+        while (rPos < 0.0) rPos += shimSize;
+        while (rPos >= shimSize) rPos -= shimSize;
+
+        int i0 = static_cast<int>(rPos);
+        int i1 = (i0 + 1) % shimSize;
+        float frac = static_cast<float>(rPos - i0);
+        float sample = shimmerBuf_[i0] * (1.0f - frac) + shimmerBuf_[i1] * frac;
+
+        // Огибающая Hann для плавного кроссфейда между головками
+        float win = 0.5f * (1.0f - std::cos(2.0f * static_cast<float>(M_PI) * static_cast<float>(ph)));
+        return sample * win;
+    };
+
+    double phA = shimmerRead_;
+    double phB = shimmerRead_ + 0.5;
+    if (phB >= 1.0) phB -= 1.0;
+
+    float shimClean = readDualTap(phA) + readDualTap(phB);
+
+    // Мягкий LPF на сигнал шиммера, чтобы убрать лишний ВЧ-звон
+    static float shimLpState = 0.0f;
+    shimLpState += (shimClean - shimLpState) * 0.35f;
+
     shimmerWrite_ = (shimmerWrite_ + 1) % shimSize;
 
-    shimmerRead_ += 2.0; // двойная скорость = +1 октава
-    if (shimmerRead_ >= shimSize) shimmerRead_ -= shimSize;
-
-    int idx0 = static_cast<int>(shimmerRead_);
-    int idx1 = (idx0 + 1) % shimSize;
-    float frac = static_cast<float>(shimmerRead_ - idx0);
-    float shimRaw = shimmerBuf_[idx0] * (1.0f - frac) + shimmerBuf_[idx1] * frac;
-
-    // Оконное сглаживание стыка чтения шиммера
-    float dist = std::fabs(static_cast<float>(shimmerWrite_ - idx0));
-    if (dist > shimSize * 0.5f) dist = shimSize - dist;
-    float shimWin = std::clamp(dist / 512.0f, 0.0f, 1.0f);
-    float tankInL = (inL + shimRaw * shimWin * shimAmt) * 0.35f;
-    float tankInR = (inR + shimRaw * shimWin * shimAmt) * 0.35f;
+    float tankInL = (inL + shimLpState * shimAmt) * 0.35f;
+    float tankInR = (inR + shimLpState * shimAmt) * 0.35f;
 
     float outL = 0.0f;
     float outR = 0.0f;
@@ -309,33 +330,33 @@ void DspEngine::smartRandomize(int onlyTab) {
     if (onlyTab == -1 || onlyTab == TAB_MAIN) {
         setParam(P_POS, randFloat(0.15f, 0.85f));
         setParam(P_SPREAD, randFloat(0.20f, 0.85f));
-        setParam(P_SIZE, randFloat(95.0f, 440.0f));      // Длинные плавные гранулы
+        setParam(P_SIZE, randFloat(110.0f, 450.0f));
         setParam(P_DENS, static_cast<float>(randInt(18, 52)));
         int pitchChoices[] = {-12, -7, -5, 0, 0, 0, 7, 12};
         setParam(P_PITCH, static_cast<float>(pitchChoices[randInt(0, 7)]));
-        setParam(P_DETUNE, randFloat(6.0f, 36.0f));      // Мягкий хорус-детюн
-        setParam(P_SHAPE, static_cast<float>(randInt(0, 1))); // Hann или Tukey (без щелчков)
+        setParam(P_DETUNE, randFloat(6.0f, 34.0f));
+        setParam(P_SHAPE, static_cast<float>(randInt(0, 1)));
         setParam(P_REV_PROB, randFloat(0.10f, 0.65f));
     }
 
     if (onlyTab == -1 || onlyTab == TAB_MATH) {
         setParam(P_MODEL, static_cast<float>(randInt(0, 3)));
-        setParam(P_SPEED, randFloat(0.12f, 0.85f));      // Медленная эволюция текстуры
+        setParam(P_SPEED, randFloat(0.12f, 0.85f));
         setParam(P_CHAOS_A, randFloat(0.20f, 0.85f));
         setParam(P_CHAOS_B, randFloat(0.20f, 0.85f));
-        setParam(P_MAP_X, 1.0f);                         // X -> POS
-        setParam(P_MAP_Y, (randInt(0, 1) == 0) ? 2.0f : 4.0f); // Y -> PITCH или CUTOFF
-        setParam(P_MAP_Z, (randInt(0, 1) == 0) ? 4.0f : 5.0f); // Z -> CUTOFF или PAN
-        int darkScales[] = {1, 3, 4, 5};                 // Dorian, MinPent, Fifths, Phrygian
+        setParam(P_MAP_X, 1.0f);
+        setParam(P_MAP_Y, (randInt(0, 1) == 0) ? 2.0f : 4.0f);
+        setParam(P_MAP_Z, (randInt(0, 1) == 0) ? 4.0f : 5.0f);
+        int darkScales[] = {1, 3, 4, 5};
         setParam(P_SCALE, static_cast<float>(darkScales[randInt(0, 3)]));
     }
 
     if (onlyTab == -1 || onlyTab == TAB_SRC) {
         int srcType = wavNames_.empty() ? randInt(0, 2) : randInt(0, 3);
         setParam(P_SOURCE, static_cast<float>(srcType));
-        setParam(P_ROOT, static_cast<float>(randInt(26, 43))); // Глубокий регистр D1..G2
-        setParam(P_CHORD, static_cast<float>(randInt(1, 4)));  // Fifths, Octaves, Sus4, Min9
-        setParam(P_FBACK, randFloat(0.20f, 0.62f));
+        setParam(P_ROOT, static_cast<float>(randInt(26, 43)));
+        setParam(P_CHORD, static_cast<float>(randInt(1, 4)));
+        setParam(P_FBACK, randFloat(0.20f, 0.60f));
         setParam(P_REC_LEN, static_cast<float>(randInt(3, 7)));
         setParam(P_AUTO_FRZ, static_cast<float>(randInt(0, 4)));
         if (!wavNames_.empty()) {
@@ -344,11 +365,11 @@ void DspEngine::smartRandomize(int onlyTab) {
     }
 
     if (onlyTab == -1 || onlyTab == TAB_FX) {
-        setParam(P_FLT_TYPE, (randInt(0, 4) == 0) ? 1.0f : 0.0f); // В основном LP24, иногда BP12
+        setParam(P_FLT_TYPE, (randInt(0, 4) == 0) ? 1.0f : 0.0f);
         setParam(P_CUTOFF, randFloat(380.0f, 3400.0f));
         setParam(P_RES, randFloat(0.08f, 0.45f));
         setParam(P_STEREO, randFloat(0.45f, 0.95f));
-        setParam(P_SHIMMER, randFloat(0.15f, 0.70f));
+        setParam(P_SHIMMER, randFloat(0.15f, 0.68f));
         setParam(P_SPACE, randFloat(0.55f, 0.92f));
         setParam(P_DAMP, randFloat(0.35f, 0.80f));
         setParam(P_MIX, randFloat(0.40f, 0.78f));
@@ -357,7 +378,7 @@ void DspEngine::smartRandomize(int onlyTab) {
     triggerReseed();
 }
 
-// Простейший парсер 16-bit PCM WAV файлов из папки samples/
+// Парсер 16-bit PCM WAV файлов из папки samples/
 void DspEngine::scanWavFiles(const std::string& folder) {
     wavNames_.clear();
     wavBuffers_.clear();
@@ -391,7 +412,6 @@ void DspEngine::scanWavFiles(const std::string& folder) {
                 std::fseek(f, 44, SEEK_SET);
                 long dataBytes = std::max(0L, fileSize - 44);
                 size_t numSamples = static_cast<size_t>(dataBytes / 2);
-                // Ограничим до 15 секунд на сэмпл для экономии ОЗУ
                 size_t maxFrames = SAMPLE_RATE * 15;
                 std::vector<int16_t> raw(numSamples);
                 size_t readCount = std::fread(raw.data(), sizeof(int16_t), numSamples, f);
@@ -436,18 +456,17 @@ float DspEngine::generateSourceSample(float rootMidi, int chordType, int srcType
         return buf[p0] * (1.0f - frac) + buf[p1] * frac;
     }
 
-    if (srcType == 2) { // SUB_NOISE (тёплый коричневый/розовый гул + саб)
+    if (srcType == 2) { // SUB_NOISE (гладкий низкочастотный гул без резкого песка)
         std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
         float white = dist(rng_);
-        noiseLp_ = noiseLp_ * 0.985f + white * 0.08f;
+        noiseLp_ = noiseLp_ * 0.992f + white * 0.045f;
         float subFreq = 440.0f * std::pow(2.0f, (rootMidi - 69.0f) / 12.0f);
         oscPhases_[0] += subFreq / SAMPLE_RATE;
         if (oscPhases_[0] >= 1.0) oscPhases_[0] -= 1.0;
         float sub = std::sin(oscPhases_[0] * 2.0 * M_PI);
-        return std::tanh(noiseLp_ * 2.2f + sub * 0.55f);
+        return std::tanh(noiseLp_ * 2.5f + sub * 0.55f);
     }
 
-    // Аккордовые интервалы для DRONE_OSC и FM_DARK
     static const float chordIntervals[5][4] = {
         {0.0f, 0.08f, -0.08f, 12.0f},  // UNISON + OCT
         {0.0f, 7.0f,  12.0f,  19.0f},  // FIFTHS
@@ -461,19 +480,19 @@ float DspEngine::generateSourceSample(float rootMidi, int chordType, int srcType
         float baseFreq = 440.0f * std::pow(2.0f, (rootMidi - 69.0f) / 12.0f);
         fmModPhase_ += (baseFreq * 1.5) / SAMPLE_RATE;
         if (fmModPhase_ >= 1.0) fmModPhase_ -= 1.0;
-        float mod = std::sin(fmModPhase_ * 2.0 * M_PI) * 1.35f;
+        float mod = std::sin(fmModPhase_ * 2.0 * M_PI) * 1.15f;
 
         float sum = 0.0f;
         for (int i = 0; i < 4; ++i) {
             float f = 440.0f * std::pow(2.0f, (rootMidi + chordIntervals[cIdx][i] - 69.0f) / 12.0f);
             oscPhases_[i] += f / SAMPLE_RATE;
             if (oscPhases_[i] >= 1.0) oscPhases_[i] -= 1.0;
-            sum += std::sin(oscPhases_[i] * 2.0 * M_PI + mod * (0.4f + 0.15f * i));
+            sum += std::sin(oscPhases_[i] * 2.0 * M_PI + mod * (0.35f + 0.12f * i));
         }
         return std::tanh(sum * 0.35f);
     }
 
-    // Default (srcType == 0): DRONE_OSC (мягкие расстроенные треугольно-синусоидальные волны)
+    // Default (srcType == 0): DRONE_OSC
     float sum = 0.0f;
     for (int i = 0; i < 4; ++i) {
         float detune = (i - 1.5f) * 0.06f;
@@ -483,26 +502,49 @@ float DspEngine::generateSourceSample(float rootMidi, int chordType, int srcType
         float p = static_cast<float>(oscPhases_[i]);
         float tri = 4.0f * std::fabs(p - 0.5f) - 1.0f;
         float sine = std::sin(p * 2.0f * static_cast<float>(M_PI));
-        sum += (sine * 0.65f + tri * 0.35f);
+        sum += (sine * 0.72f + tri * 0.28f);
     }
     return std::tanh(sum * 0.35f);
 }
 
+// Кубическая интерполяция Эрмита + затухание вблизи границы перезаписи writeHead_
 float DspEngine::readRingInterpolated(double pos, int activeLen) const {
-    if (activeLen <= 1) return 0.0f;
+    if (activeLen <= 4) return 0.0f;
     while (pos < 0.0) pos += activeLen;
     while (pos >= activeLen) pos -= activeLen;
 
-    int i0 = static_cast<int>(pos);
-    int i1 = (i0 + 1) % activeLen;
-    float frac = static_cast<float>(pos - i0);
-    return ringBuf_[i0] * (1.0f - frac) + ringBuf_[i1] * frac;
+    int i1 = static_cast<int>(pos);
+    int i0 = (i1 - 1 + activeLen) % activeLen;
+    int i2 = (i1 + 1) % activeLen;
+    int i3 = (i1 + 2) % activeLen;
+    float t = static_cast<float>(pos - i1);
+
+    float y0 = ringBuf_[i0];
+    float y1 = ringBuf_[i1];
+    float y2 = ringBuf_[i2];
+    float y3 = ringBuf_[i3];
+
+    float c0 = y1;
+    float c1 = 0.5f * (y2 - y0);
+    float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+    float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+    float val = ((c3 * t + c2) * t + c1) * t + c0;
+
+    // Если буфер не заморожен, сглаживаем зону стыка вокруг пишущей головки (256 сэмплов)
+    if (params_[P_FREEZE].load(std::memory_order_relaxed) < 0.5f) {
+        int dist = std::abs(i1 - writeHead_);
+        if (dist > activeLen / 2) dist = activeLen - dist;
+        if (dist < 256) {
+            val *= (static_cast<float>(dist) / 256.0f);
+        }
+    }
+    return val;
 }
 
 float DspEngine::computeWindow(float phase, int shape) {
     float p = std::clamp(phase, 0.0f, 1.0f);
-    if (shape == 1) { // Tukey (alpha = 0.4)
-        constexpr float alpha = 0.4f;
+    if (shape == 1) { // Tukey (alpha = 0.45)
+        constexpr float alpha = 0.45f;
         if (p < alpha * 0.5f) {
             return 0.5f * (1.0f - std::cos(2.0f * static_cast<float>(M_PI) * p / alpha));
         } else if (p > 1.0f - alpha * 0.5f) {
@@ -512,7 +554,6 @@ float DspEngine::computeWindow(float phase, int shape) {
     } else if (shape == 2) { // Triangle
         return 1.0f - std::fabs(2.0f * p - 1.0f);
     }
-    // Hann (default — максимально гладкий старт и спад без щелчков)
     return 0.5f * (1.0f - std::cos(2.0f * static_cast<float>(M_PI) * p));
 }
 
@@ -539,7 +580,6 @@ void DspEngine::spawnGrain(float posMod, float pitchMod, float panMod, float den
     float sizeMs = std::clamp(smoothParams_[P_SIZE], 10.0f, 500.0f);
     int durSamples = std::max(128, static_cast<int>((sizeMs / 1000.0f) * SAMPLE_RATE));
 
-    // Питч с учётом квантования аттрактора и случайного detune
     int scale = static_cast<int>(params_[P_SCALE].load());
     float quantAttrPitch = MathEngine::quantizeSemitones(pitchMod * 12.0f, scale);
     float detuneSemi = uni(rng_) * (smoothParams_[P_DETUNE] / 100.0f);
@@ -570,7 +610,6 @@ void DspEngine::spawnGrain(float posMod, float pitchMod, float panMod, float den
 void DspEngine::processAudio(float* outInterleavedStereo, int numFrames) {
     auto tStart = std::chrono::steady_clock::now();
 
-    // Обработка запроса на мгновенное заполнение буфера (Reseed)
     if (reseedRequest_.exchange(false)) {
         int activeLen = std::clamp(static_cast<int>(params_[P_REC_LEN].load() * SAMPLE_RATE), SAMPLE_RATE, GRAIN_BUF_LEN);
         float root = params_[P_ROOT].load();
@@ -578,7 +617,11 @@ void DspEngine::processAudio(float* outInterleavedStereo, int numFrames) {
         int src = static_cast<int>(params_[P_SOURCE].load());
         int wIdx = static_cast<int>(params_[P_WAV_IDX].load());
         for (int i = 0; i < activeLen; ++i) {
-            ringBuf_[i] = generateSourceSample(root, chord, src, wIdx);
+            float s = generateSourceSample(root, chord, src, wIdx);
+            // Плавный кроссфейд начала и конца буфера (512 сэмплов) при заполнении
+            if (i < 512) s *= (static_cast<float>(i) / 512.0f);
+            if (i > activeLen - 512) s *= (static_cast<float>(activeLen - i) / 512.0f);
+            ringBuf_[i] = s;
         }
         writeHead_ = 0;
     }
@@ -588,14 +631,15 @@ void DspEngine::processAudio(float* outInterleavedStereo, int numFrames) {
     float peakBlock = 0.0f;
     bool clippedBlock = false;
 
+    static float antiAliasL = 0.0f;
+    static float antiAliasR = 0.0f;
+
     for (int n = 0; n < numFrames; ++n) {
-        // Плавная интерполяция параметров (защита от щелчков)
         for (int p = 0; p < PARAM_COUNT; ++p) {
             float target = params_[p].load(std::memory_order_relaxed);
             smoothParams_[p] += (target - smoothParams_[p]) * 0.0025f;
         }
 
-        // Шаг математического аттрактора
         math_.step(
             static_cast<int>(params_[P_MODEL].load(std::memory_order_relaxed)),
             smoothParams_[P_SPEED],
@@ -608,7 +652,6 @@ void DspEngine::processAudio(float* outInterleavedStereo, int numFrames) {
         float ay = math_.getNormY();
         float az = math_.getNormZ();
 
-        // Маршрутизация матрицы модуляции (0:OFF, 1:POS, 2:PITCH, 3:DENS, 4:CUTOFF, 5:PAN)
         float modPos = 0.0f, modPitch = 0.0f, modDens = 0.0f, modCutoff = 0.0f, modPan = 0.0f;
         auto applyMap = [&](int mapParam, float axisVal) {
             int dest = static_cast<int>(params_[mapParam].load(std::memory_order_relaxed));
@@ -625,11 +668,9 @@ void DspEngine::processAudio(float* outInterleavedStereo, int numFrames) {
         applyMap(P_MAP_Y, ay);
         applyMap(P_MAP_Z, az);
 
-        // Запись в кольцевой буфер, если не включен FREEZE
         int activeLen = std::clamp(static_cast<int>(smoothParams_[P_REC_LEN] * SAMPLE_RATE), SAMPLE_RATE, GRAIN_BUF_LEN);
         bool isFrozen = (params_[P_FREEZE].load(std::memory_order_relaxed) > 0.5f);
 
-        // Авто-перезапись каждые N секунд при AUTO_FRZ > 0
         int autoSec = static_cast<int>(params_[P_AUTO_FRZ].load(std::memory_order_relaxed));
         if (autoSec > 0 && isFrozen) {
             autoFreezeCounter_++;
@@ -651,7 +692,6 @@ void DspEngine::processAudio(float* outInterleavedStereo, int numFrames) {
             float fb = std::clamp(smoothParams_[P_FBACK], 0.0f, 0.85f);
             float combined = std::tanh(srcSample * 0.8f + fbSample_ * fb);
 
-            // DC Blocker в петле записи
             float dcClean = combined - dcInPrev_ + 0.995f * dcOutPrev_;
             dcInPrev_ = combined;
             dcOutPrev_ = dcClean;
@@ -660,7 +700,6 @@ void DspEngine::processAudio(float* outInterleavedStereo, int numFrames) {
             writeHead_ = (writeHead_ + 1) % activeLen;
         }
 
-        // Расчёт интервала рождения новых гранул
         float effDens = std::clamp(smoothParams_[P_DENS] + modDens * 16.0f, 1.0f, static_cast<float>(MAX_GRAINS));
         float durSamples = std::max(128.0f, (smoothParams_[P_SIZE] / 1000.0f) * SAMPLE_RATE);
         double spawnRate = static_cast<double>(effDens) / static_cast<double>(durSamples);
@@ -673,7 +712,6 @@ void DspEngine::processAudio(float* outInterleavedStereo, int numFrames) {
             }
         }
 
-        // Суммирование активных гранул
         float sumL = 0.0f;
         float sumR = 0.0f;
         int activeCount = 0;
@@ -699,15 +737,18 @@ void DspEngine::processAudio(float* outInterleavedStereo, int numFrames) {
             g.age++;
         }
 
-        // Компенсация громкости по плотности гранул (1 / sqrt(N)) против клиппинга
         float normGain = 1.0f / std::sqrt(std::max(1.0f, static_cast<float>(activeCount) * 0.45f));
         sumL *= normGain;
         sumR *= normGain;
 
-        // Сохраняем моно-сумму для обратной связи в кольцевой буфер
+        // Мягкий ВЧ анти-алиасинг фильтр на сумме гранул (убирает цифровой песок)
+        antiAliasL += (sumL - antiAliasL) * 0.72f;
+        antiAliasR += (sumR - antiAliasR) * 0.72f;
+        sumL = antiAliasL;
+        sumR = antiAliasR;
+
         fbSample_ = 0.5f * (sumL + sumR);
 
-        // Стерео-фильтр с модуляцией от аттрактора
         float effCutoff = smoothParams_[P_CUTOFF] * std::pow(2.0f, modCutoff * 2.0f);
         filter_.process(
             sumL, sumR,
@@ -717,7 +758,6 @@ void DspEngine::processAudio(float* outInterleavedStereo, int numFrames) {
             static_cast<float>(SAMPLE_RATE)
         );
 
-        // Shimmer реверберация
         reverb_.process(
             sumL, sumR,
             smoothParams_[P_SPACE],
@@ -726,7 +766,6 @@ void DspEngine::processAudio(float* outInterleavedStereo, int numFrames) {
             smoothParams_[P_MIX]
         );
 
-        // Мастер-громкость, мягкая ленточная сатурация и защитный лимитер
         sumL = std::tanh(sumL * vol * 1.15f);
         sumR = std::tanh(sumR * vol * 1.15f);
 
@@ -747,7 +786,6 @@ void DspEngine::processAudio(float* outInterleavedStereo, int numFrames) {
         outInterleavedStereo[n * 2]     = std::clamp(sumL, -0.98f, 0.98f);
         outInterleavedStereo[n * 2 + 1] = std::clamp(sumR, -0.98f, 0.98f);
 
-        // Обновление данных визуализации с прореживанием
         if (++visDownsampleCounter_ >= 128) {
             visDownsampleCounter_ = 0;
             vis_.curX = ax;
@@ -760,7 +798,6 @@ void DspEngine::processAudio(float* outInterleavedStereo, int numFrames) {
         }
     }
 
-    // Обновляем снимок активных гранул и волновой формы для UI
     int activeLen = std::clamp(static_cast<int>(smoothParams_[P_REC_LEN] * SAMPLE_RATE), SAMPLE_RATE, GRAIN_BUF_LEN);
     for (int i = 0; i < 256; ++i) {
         int idx = (i * activeLen) / 256;
@@ -809,21 +846,21 @@ void DspEngine::initDefaultPresets() {
         v[P_SPEED]    = 0.35f;
         v[P_CHAOS_A]  = 0.50f;
         v[P_CHAOS_B]  = 0.50f;
-        v[P_MAP_X]    = 1.0f; // POS
-        v[P_MAP_Y]    = 2.0f; // PITCH
-        v[P_MAP_Z]    = 4.0f; // CUTOFF
-        v[P_SCALE]    = 1.0f; // DORIAN
+        v[P_MAP_X]    = 1.0f;
+        v[P_MAP_Y]    = 2.0f;
+        v[P_MAP_Z]    = 4.0f;
+        v[P_SCALE]    = 1.0f;
 
-        v[P_SOURCE]   = 0.0f; // DRONE_OSC
-        v[P_ROOT]     = 33.0f; // A1
-        v[P_CHORD]    = 4.0f;  // MIN9
+        v[P_SOURCE]   = 0.0f;
+        v[P_ROOT]     = 33.0f;
+        v[P_CHORD]    = 4.0f;
         v[P_FBACK]    = 0.38f;
         v[P_REC_LEN]  = 4.0f;
         v[P_FREEZE]   = 0.0f;
         v[P_AUTO_FRZ] = 0.0f;
         v[P_WAV_IDX]  = 0.0f;
 
-        v[P_FLT_TYPE] = 0.0f; // LP24
+        v[P_FLT_TYPE] = 0.0f;
         v[P_CUTOFF]   = 1400.0f;
         v[P_RES]      = 0.22f;
         v[P_STEREO]   = 0.75f;
