@@ -166,7 +166,7 @@ void DarkShimmerReverb::process(float& inL, float& inR, float space, float damp,
 // ============================================================================
 DspEngine::DspEngine() : rng_(0x5EED1337) {
     ringBuf_.assign(GRAIN_BUF_LEN, 0.0f);
-    std::memset(&vis_, 0, sizeof(vis_));
+    vis_ = VisualState{};
     initDefaultPresets();
     loadPresetsFromFile("voidmath.dat");
     scanWavFiles("samples");
@@ -533,7 +533,7 @@ void DspEngine::spawnGrain(float posMod, float pitchMod, float panMod, float den
     int activeLen = std::clamp(static_cast<int>(smoothParams_[P_REC_LEN] * SAMPLE_RATE), SAMPLE_RATE, GRAIN_BUF_LEN);
     float basePos = std::clamp(smoothParams_[P_POS] + posMod * 0.35f, 0.0f, 1.0f);
     float spread = smoothParams_[P_SPREAD];
-    float normPos = basePos + uni(-0.5f, 0.5f) * spread;
+    float normPos = basePos + (uni(rng_) * 0.5f) * spread;
     normPos -= std::floor(normPos);
 
     float sizeMs = std::clamp(smoothParams_[P_SIZE], 10.0f, 500.0f);
@@ -542,7 +542,7 @@ void DspEngine::spawnGrain(float posMod, float pitchMod, float panMod, float den
     // Питч с учётом квантования аттрактора и случайного detune
     int scale = static_cast<int>(params_[P_SCALE].load());
     float quantAttrPitch = MathEngine::quantizeSemitones(pitchMod * 12.0f, scale);
-    float detuneSemi = uni(-1.0f, 1.0f) * (smoothParams_[P_DETUNE] / 100.0f);
+    float detuneSemi = uni(rng_) * (smoothParams_[P_DETUNE] / 100.0f);
     float totalSemi = smoothParams_[P_PITCH] + quantAttrPitch + detuneSemi;
     double rate = std::pow(2.0, totalSemi / 12.0);
 
@@ -551,7 +551,7 @@ void DspEngine::spawnGrain(float posMod, float pitchMod, float panMod, float den
     }
 
     float stereoW = smoothParams_[P_STEREO];
-    float pan = std::clamp(panMod * 0.6f + uni(-1.0f, 1.0f) * stereoW, -1.0f, 1.0f);
+    float pan = std::clamp(panMod * 0.6f + uni(rng_) * stereoW, -1.0f, 1.0f);
     float angle = (pan + 1.0f) * 0.25f * static_cast<float>(M_PI);
 
     Grain& g = grains_[slot];
@@ -786,7 +786,7 @@ void DspEngine::processAudio(float* outInterleavedStereo, int numFrames) {
 }
 
 void DspEngine::copyVisualState(VisualState& dst) {
-    std::memcpy(&dst, &vis_, sizeof(VisualState));
+    dst = vis_;
 }
 
 // ============================================================================
