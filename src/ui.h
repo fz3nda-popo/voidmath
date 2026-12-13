@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdio>
 #include <cmath>
+#include <cstring>
 #include <algorithm>
 #include "config.h"
 #include "font.h"
@@ -8,19 +9,22 @@
 
 namespace Ui {
 
-// Палитра андеграундного терминала (ARGB8888)
-constexpr uint32_t COL_BG         = 0xFF0A0B0E;
-constexpr uint32_t COL_PANEL      = 0xFF12151C;
-constexpr uint32_t COL_BORDER     = 0xFF283040;
-constexpr uint32_t COL_ACCENT     = 0xFF39FF88; // Кислотно-фосфорный зелёный
-constexpr uint32_t COL_ACCENT_DIM = 0xFF154D2E;
-constexpr uint32_t COL_WARN       = 0xFFFF4D4D; // Индикатор FREEZE / CLIP
-constexpr uint32_t COL_CYAN       = 0xFF4DEEEA; // Аттрактор
-constexpr uint32_t COL_TEXT       = 0xFFD8DEE9;
-constexpr uint32_t COL_TEXT_DIM   = 0xFF6B768A;
-constexpr uint32_t COL_SEL_BG     = 0xFF1C2636;
+// Палитра ORION N5 из NoiseBrick (ARGB8888)
+constexpr uint32_t COL_BG         = 0xFF151618; // Тёмно-серый графит (фон)
+constexpr uint32_t COL_PANEL      = 0xFF1E2024; // Фон панелей и окон
+constexpr uint32_t COL_GRID       = 0xFF363940; // Линии и обводки 1 px
+constexpr uint32_t COL_TEXT_MAIN  = 0xFFC4C8CE; // Основной светло-серый текст
+constexpr uint32_t COL_TEXT_DIM   = 0xFF686D76; // Второстепенный текст
+constexpr uint32_t COL_TITLE      = 0xFF9EA3AC; // Заголовок
+constexpr uint32_t COL_ORANGE     = 0xFFF26430; // Фирменный оранжевый акцент
+constexpr uint32_t COL_ORANGE_DIM = 0xFFBA5832; // Приглушённый оранжевый
+constexpr uint32_t COL_BG_ARC     = 0xFF282B30; // Фоновая дуга крутилки
+constexpr uint32_t COL_MINT       = 0xFF7EA88E; // Бледно-мятный (фокус и графики)
+constexpr uint32_t COL_MINT_DARK  = 0xFF283830; // Тёмно-мятная заливка зоны SPREAD
+constexpr uint32_t COL_WARN       = 0xFFF26430; // Индикатор FREEZE / CLIP
 
-inline float getNormalizedParam(const DspEngine& dsp, int id) {
+// Нормализация значения 0..1 для крутилок (-1.0f = дискретный селектор)
+inline float getKnobNormalized(const DspEngine& dsp, int id) {
     float v = dsp.getParam(id);
     switch (id) {
         case P_POS: case P_SPREAD: case P_REV_PROB:
@@ -53,29 +57,115 @@ inline float getNormalizedParam(const DspEngine& dsp, int id) {
             return std::clamp((std::log(std::max(40.0f, v)) - logMin) / (logMax - logMin), 0.0f, 1.0f);
         }
         default:
-            return -1.0f; // Дискретный параметр без прогресс-бара
+            return -1.0f; // Дискретные параметры (селекторы)
     }
 }
 
-inline void renderWaveformAndGrains(uint32_t* pixels, int x, int y, int w, int h, const DspEngine& dsp, const VisualState& vis) {
-    Gfx::fillRect(pixels, x, y, w, h, COL_PANEL);
-    Gfx::drawRect(pixels, x, y, w, h, COL_BORDER);
-    Gfx::drawText(pixels, x + 8, y + 6, ":: BUFFER & GRAIN CLOUD ::", COL_TEXT_DIM, 1);
-
-    // Имя WAV файла, если активен режим WAV_FILE
-    if (static_cast<int>(dsp.getParam(P_SOURCE)) == 3) {
-        std::string wname = dsp.getCurrentWavName();
-        if (wname.size() > 22) wname = wname.substr(0, 22);
-        Gfx::drawTextRight(pixels, x + w - 8, y + 6, wname.c_str(), COL_CYAN, 1);
+// Короткое форматирование значения, чтобы идеально помещалось под крутилкой (до 9 символов)
+inline void formatShortKnobValue(const DspEngine& dsp, int id, char* out, size_t sz) {
+    float v = dsp.getParam(id);
+    switch (id) {
+        case P_POS: case P_SPREAD: case P_REV_PROB:
+        case P_CHAOS_A: case P_CHAOS_B: case P_FBACK:
+        case P_STEREO: case P_SHIMMER: case P_SPACE:
+        case P_DAMP: case P_MIX:
+            std::snprintf(out, sz, "%d%%", static_cast<int>(v * 100.0f + 0.5f));
+            break;
+        case P_RES:
+            std::snprintf(out, sz, "%d%%", static_cast<int>((v / 0.90f) * 100.0f + 0.5f));
+            break;
+        case P_SIZE:
+            std::snprintf(out, sz, "%dMS", static_cast<int>(v + 0.5f));
+            break;
+        case P_DENS:
+            std::snprintf(out, sz, "%dGR", static_cast<int>(v + 0.5f));
+            break;
+        case P_PITCH:
+            std::snprintf(out, sz, "%+.1f", v);
+            break;
+        case P_DETUNE:
+            std::snprintf(out, sz, "%dCT", static_cast<int>(v + 0.5f));
+            break;
+        case P_SHAPE: {
+            static const char* s[] = {"HANN", "TUKEY", "TRI"};
+            std::snprintf(out, sz, "%s", s[std::clamp(static_cast<int>(v), 0, 2)]);
+            break;
+        }
+        case P_MODEL: {
+            static const char* m[] = {"AIZAWA", "LORENZ", "ROSSLER", "THOMAS"};
+            std::snprintf(out, sz, "%s", m[std::clamp(static_cast<int>(v), 0, 3)]);
+            break;
+        }
+        case P_SPEED:
+            std::snprintf(out, sz, "%.2fX", v);
+            break;
+        case P_MAP_X: case P_MAP_Y: case P_MAP_Z: {
+            static const char* d[] = {"OFF", "POS", "PITCH", "DENS", "CUTOFF", "PAN"};
+            std::snprintf(out, sz, "%s", d[std::clamp(static_cast<int>(v), 0, 5)]);
+            break;
+        }
+        case P_SCALE: {
+            static const char* sc[] = {"CHROM", "DORIAN", "LYDIAN", "PENTA", "FIFTHS", "PHRYG"};
+            std::snprintf(out, sz, "%s", sc[std::clamp(static_cast<int>(v), 0, 5)]);
+            break;
+        }
+        case P_SOURCE: {
+            static const char* sr[] = {"DRONE", "FM DARK", "NOISE", "WAV"};
+            std::snprintf(out, sz, "%s", sr[std::clamp(static_cast<int>(v), 0, 3)]);
+            break;
+        }
+        case P_ROOT: {
+            static const char* notes[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+            int midi = static_cast<int>(std::round(v));
+            int oct = (midi / 12) - 1;
+            std::snprintf(out, sz, "%s%d", notes[midi % 12], oct);
+            break;
+        }
+        case P_CHORD: {
+            static const char* ch[] = {"UNISON", "FIFTHS", "OCTAVE", "SUS4", "MIN9"};
+            std::snprintf(out, sz, "%s", ch[std::clamp(static_cast<int>(v), 0, 4)]);
+            break;
+        }
+        case P_REC_LEN:
+            std::snprintf(out, sz, "%d.0S", static_cast<int>(v + 0.5f));
+            break;
+        case P_FREEZE:
+            std::snprintf(out, sz, "%s", v > 0.5f ? "FROZEN" : "LIVE");
+            break;
+        case P_AUTO_FRZ:
+            if (v < 0.5f) std::snprintf(out, sz, "OFF");
+            else std::snprintf(out, sz, "%dS", static_cast<int>(v + 0.5f));
+            break;
+        case P_WAV_IDX:
+            std::snprintf(out, sz, "WAV #%02d", static_cast<int>(v) + 1);
+            break;
+        case P_FLT_TYPE: {
+            static const char* ft[] = {"LP24", "BP12", "HP24"};
+            std::snprintf(out, sz, "%s", ft[std::clamp(static_cast<int>(v), 0, 2)]);
+            break;
+        }
+        case P_CUTOFF:
+            if (v >= 1000.0f) std::snprintf(out, sz, "%.1fKHZ", v / 1000.0f);
+            else std::snprintf(out, sz, "%dHZ", static_cast<int>(v + 0.5f));
+            break;
+        default:
+            std::snprintf(out, sz, "%.2f", v);
+            break;
     }
+}
 
-    int innerX = x + 6;
-    int innerY = y + 20;
-    int innerW = w - 12;
-    int innerH = h - 26;
+// Левое окно: вейвформа буфера и облако гранул (серый + бледно-мятный)
+inline void renderWaveformBox(uint32_t* pixels, int x, int y, int w, int h, const DspEngine& dsp, const VisualState& vis) {
+    Gfx::fillRect(pixels, x, y, w, h, COL_PANEL);
+    Gfx::drawRect(pixels, x, y, w, h, COL_GRID);
+
+    int innerX = x + 4;
+    int innerY = y + 4;
+    int innerW = w - 8;
+    int innerH = h - 8;
     int midY = innerY + innerH / 2;
 
-    // Зона разброса (SPREAD) вокруг POS
+    // Зона разброса SPREAD вокруг POS
     float pos = dsp.getParam(P_POS);
     float spread = dsp.getParam(P_SPREAD);
     int posPx = innerX + static_cast<int>(pos * innerW);
@@ -83,13 +173,13 @@ inline void renderWaveformAndGrains(uint32_t* pixels, int x, int y, int w, int h
     int sprLeft = std::max(innerX, posPx - sprHalfPx);
     int sprRight = std::min(innerX + innerW, posPx + sprHalfPx);
     if (sprRight > sprLeft) {
-        Gfx::fillRect(pixels, sprLeft, innerY, sprRight - sprLeft, innerH, 0xFF14241E);
+        Gfx::fillRect(pixels, sprLeft, innerY, sprRight - sprLeft, innerH, COL_MINT_DARK);
     }
 
-    // Ось нуля
-    Gfx::drawLine(pixels, innerX, midY, innerX + innerW, midY, COL_BORDER);
+    // Осевая линия 1 px
+    Gfx::drawLine(pixels, innerX, midY, innerX + innerW, midY, COL_GRID);
 
-    // Волновая форма буфера
+    // Вейвформа буфера (мятный цвет)
     int prevX = innerX;
     int prevY = midY;
     for (int i = 0; i < 256; ++i) {
@@ -97,38 +187,40 @@ inline void renderWaveformAndGrains(uint32_t* pixels, int x, int y, int w, int h
         float sample = std::clamp(vis.waveform[i], -1.0f, 1.0f);
         int py = midY - static_cast<int>(sample * (innerH * 0.44f));
         if (i > 0) {
-            Gfx::drawLine(pixels, prevX, prevY, px, py, COL_ACCENT_DIM);
+            Gfx::drawLine(pixels, prevX, prevY, px, py, COL_MINT);
         }
         prevX = px;
         prevY = py;
     }
 
-    // Вертикальная линия текущей позиции POS
-    Gfx::drawLine(pixels, posPx, innerY, posPx, innerY + innerH, COL_ACCENT);
+    // Курсор POS (оранжевый 1 px)
+    Gfx::drawLine(pixels, posPx, innerY, posPx, innerY + innerH - 1, COL_ORANGE);
 
-    // Активные гранулы (точки и хвосты)
+    // Активные гранулы (точки)
     for (int i = 0; i < MAX_GRAINS; ++i) {
         if (!vis.grains[i].active) continue;
         int gx = innerX + static_cast<int>(vis.grains[i].pos * innerW);
         int gy = midY - static_cast<int>(vis.grains[i].pitch * (innerH * 0.42f));
         gy = std::clamp(gy, innerY + 2, innerY + innerH - 3);
-        uint32_t gCol = (vis.grains[i].env > 0.65f) ? 0xFFFFFFFF : COL_ACCENT;
-        Gfx::fillRect(pixels, gx - 1, gy - 1, 3, 3, gCol);
+        uint32_t gCol = (vis.grains[i].env > 0.65f) ? COL_ORANGE : COL_TEXT_MAIN;
+        Gfx::fillRect(pixels, gx - 1, gy - 1, 2, 2, gCol);
     }
+
+    Gfx::drawText(pixels, x + 7, y + 6, "SAMPLE BUFFER // GRAINS", COL_TEXT_DIM, 1);
 }
 
+// Правое окно: фазовый портрет аттрактора (серый + бледно-мятный)
 inline void renderAttractorBox(uint32_t* pixels, int x, int y, int w, int h, const DspEngine& dsp, const VisualState& vis, float rotAngle) {
     Gfx::fillRect(pixels, x, y, w, h, COL_PANEL);
-    Gfx::drawRect(pixels, x, y, w, h, COL_BORDER);
-
-    static const char* modelTitles[] = {":: AIZAWA ::", ":: LORENZ ::", ":: ROSSLER ::", ":: THOMAS ::"};
-    int m = std::clamp(static_cast<int>(dsp.getParam(P_MODEL)), 0, 3);
-    Gfx::drawText(pixels, x + 8, y + 6, modelTitles[m], COL_CYAN, 1);
+    Gfx::drawRect(pixels, x, y, w, h, COL_GRID);
 
     int cx = x + w / 2;
-    int cy = y + h / 2 + 8;
-    float scale = static_cast<float>(std::min(w, h - 22)) * 0.44f;
+    int cy = y + h / 2 + 4;
+    // Перекрестие осей 1 px
+    Gfx::drawLine(pixels, x + 4, cy, x + w - 5, cy, 0xFF24272D);
+    Gfx::drawLine(pixels, cx, y + 4, cx, y + h - 5, 0xFF24272D);
 
+    float scale = static_cast<float>(std::min(w, h - 14)) * 0.45f;
     float cosA = std::cos(rotAngle);
     float sinA = std::sin(rotAngle);
 
@@ -139,16 +231,15 @@ inline void renderAttractorBox(uint32_t* pixels, int x, int y, int w, int h, con
         float ty = vis.trailY[idx];
         float tz = vis.trailZ[idx];
 
-        // Вращение 3D-проекции вокруг вертикальной оси
         float rx = tx * cosA - ty * sinA;
         float rz = tz;
 
         int px = cx + static_cast<int>(rx * scale);
         int py = cy - static_cast<int>(rz * scale);
         px = std::clamp(px, x + 4, x + w - 5);
-        py = std::clamp(py, y + 18, y + h - 5);
+        py = std::clamp(py, y + 14, y + h - 5);
 
-        uint32_t col = (i > VisualState::TRAIL_LEN - 24) ? COL_CYAN : 0xFF1A5258;
+        uint32_t col = (i > VisualState::TRAIL_LEN - 28) ? COL_MINT : 0xFF42544C;
         if (prevPx >= 0) {
             Gfx::drawLine(pixels, prevPx, prevPy, px, py, col);
         }
@@ -156,148 +247,179 @@ inline void renderAttractorBox(uint32_t* pixels, int x, int y, int w, int h, con
         prevPy = py;
     }
 
-    // Текущая голова аттрактора
     if (prevPx >= 0) {
-        Gfx::fillRect(pixels, prevPx - 2, prevPy - 2, 5, 5, 0xFFFFFFFF);
+        Gfx::fillRect(pixels, prevPx - 1, prevPy - 1, 3, 3, COL_ORANGE);
     }
+
+    static const char* modelTitles[] = {"AIZAWA", "LORENZ", "ROSSLER", "THOMAS"};
+    int m = std::clamp(static_cast<int>(dsp.getParam(P_MODEL)), 0, 3);
+    Gfx::drawText(pixels, x + 7, y + 6, modelTitles[m], COL_TEXT_DIM, 1);
 }
 
+// Главная функция отрисовки UI
+// navArea: 0 = вкладки (под окнами), 1 = сетка параметров (16 элементов: 8x2)
 inline void renderMainUi(
     uint32_t* pixels,
     const DspEngine& dsp,
     const VisualState& vis,
-    int activeTab,
-    int selectedRow,
+    int activePage,      // 0 = MAIN+MATH (16 парам.), 1 = SRC+FX (16 парам.)
+    int navArea,         // 0 = фокус на полосе вкладок, 1 = фокус на сетке крутилок
+    int selectedCell,    // 0..15 на текущей странице (row = cell/8, col = cell%8)
     bool presetMenuOpen,
     int menuSlotCursor,
     float animPhase
 ) {
-    // Очистка фона
     Gfx::fillRect(pixels, 0, 0, SCREEN_W, SCREEN_H, COL_BG);
 
-    // 1. Верхняя панель (0..28 px)
-    Gfx::fillRect(pixels, 0, 0, SCREEN_W, 28, COL_PANEL);
-    Gfx::drawLine(pixels, 0, 27, SCREEN_W, 27, COL_BORDER);
-    Gfx::drawText(pixels, 8, 10, "VOIDMATH", COL_ACCENT, 1);
+    // 1. ВЕРХНЯЯ СТРОКА ТЕЛЕМЕТРИИ ОДНОЙ ЛИНИЕЙ МЕЛКИМ ШРИФТОМ (y = 6..14)
+    Gfx::drawText(pixels, 10, 6, "VOIDMATH // V1", COL_TITLE, 1);
 
-    const char* tabNames[TAB_COUNT] = {"1:MAIN", "2:MATH", "3:SRC", "4:FX"};
-    int tabX = 88;
-    for (int t = 0; t < TAB_COUNT; ++t) {
-        bool isAct = (t == activeTab);
-        if (isAct) {
-            Gfx::fillRect(pixels, tabX - 4, 5, 56, 18, COL_ACCENT_DIM);
-            Gfx::drawRect(pixels, tabX - 4, 5, 56, 18, COL_ACCENT);
-        }
-        Gfx::drawText(pixels, tabX, 10, tabNames[t], isAct ? COL_ACCENT : COL_TEXT_DIM, 1);
-        tabX += 62;
+    char topMid[64];
+    std::snprintf(topMid, sizeof(topMid), "VOL %d%%   CPU %.0f%%",
+                  static_cast<int>(dsp.getMasterVolume() * 100.0f + 0.5f),
+                  dsp.getCpuLoad());
+    Gfx::drawText(pixels, 130, 6, topMid, COL_TEXT_MAIN, 1);
+
+    bool frozen = (dsp.getParam(P_FREEZE) > 0.5f);
+    Gfx::drawText(pixels, 285, 6, frozen ? "[FREEZE]" : "[LIVE]", frozen ? COL_ORANGE : COL_MINT, 1);
+
+    char slotBuf[32];
+    std::snprintf(slotBuf, sizeof(slotBuf), "SLOT P%02d", dsp.getCurrentSlot());
+    Gfx::drawText(pixels, 365, 6, slotBuf, COL_TEXT_MAIN, 1);
+
+    Gfx::drawTextRight(pixels, SCREEN_W - 10, 6, "[X]FRZ  [Y]RND  [STA]MEM", COL_TEXT_DIM, 1);
+
+    // 2. ДВА ОКНА ВИЗУАЛИЗАЦИИ ВО ВСЮ ШИРИНУ (x = 10..630, y = 18..122, рамки 1px)
+    renderWaveformBox(pixels, 10, 18, 404, 104, dsp, vis);
+    renderAttractorBox(pixels, 420, 18, 210, 104, dsp, vis, animPhase);
+
+    // 3. ПОЛОСА ВКЛАДОК ПОД ОКНАМИ ВИЗУАЛИЗАЦИИ (y = 128..146, выбор крестовиной)
+    const char* pageTitles[2] = {
+        "1: GRAIN ENGINE + MATH ATTRACTOR (16)",
+        "2: SOURCE + BUFFER + FILTER + REVERB (16)"
+    };
+    int tabW = 307;
+    for (int p = 0; p < 2; ++p) {
+        int tx = 10 + p * (tabW + 6);
+        int ty = 128;
+        int th = 18;
+        bool isCurrent = (activePage == p);
+        bool isTabFocused = (!presetMenuOpen && navArea == 0 && activePage == p);
+
+        uint32_t bg = isCurrent ? COL_PANEL : COL_BG;
+        uint32_t border = isTabFocused ? COL_MINT : (isCurrent ? COL_ORANGE : COL_GRID);
+        uint32_t txtCol = isTabFocused ? COL_MINT : (isCurrent ? COL_ORANGE : COL_TEXT_DIM);
+
+        Gfx::fillRect(pixels, tx, ty, tabW, th, bg);
+        Gfx::drawRect(pixels, tx, ty, tabW, th, border);
+        Gfx::drawTextCentered(pixels, tx + tabW / 2, ty + 6, pageTitles[p], txtCol, 1);
     }
 
-    // Статус FREEZE / LIVE
-    bool frozen = (dsp.getParam(P_FREEZE) > 0.5f);
-    Gfx::fillRect(pixels, 350, 5, 54, 18, frozen ? 0xFF3B1218 : COL_ACCENT_DIM);
-    Gfx::drawText(pixels, 357, 10, frozen ? "FRZ!" : "LIVE", frozen ? COL_WARN : COL_ACCENT, 1);
+    // 4. ГЛАВНАЯ ПАНЕЛЬ ПАРАМЕТРОВ: 16 КРУТИЛОК / СЕЛЕКТОРОВ (8 КОЛОНОК x 2 РЯДА)
+    int panelX = 10;
+    int panelY = 152;
+    int panelW = SCREEN_W - 20; // 620 px
+    int panelH = 306;           // 152..458 px
+    Gfx::fillRect(pixels, panelX, panelY, panelW, panelH, COL_PANEL);
+    Gfx::drawRect(pixels, panelX, panelY, panelW, panelH, COL_GRID);
 
-    // Номер слота, громкость и загрузка CPU
-    char statusBuf[64];
-    std::snprintf(statusBuf, sizeof(statusBuf), "P:%02d V:%2.0f CPU:%2.0f%%",
-                  dsp.getCurrentSlot(),
-                  dsp.getMasterVolume() * 100.0f,
-                  dsp.getCpuLoad());
-    Gfx::drawTextRight(pixels, SCREEN_W - 8, 10, statusBuf, vis.clipping ? COL_WARN : COL_TEXT, 1);
+    // Разделительная линия в 1px между верхним рядом (8 шт) и нижним рядом (8 шт)
+    int midPanelY = panelY + panelH / 2;
+    Gfx::drawLine(pixels, panelX + 6, midPanelY, panelX + panelW - 7, midPanelY, COL_GRID);
 
-    // 2. Зона визуализации (32..182 px)
-    renderWaveformAndGrains(pixels, 6, 32, 412, 148, dsp, vis);
-    renderAttractorBox(pixels, 424, 32, 210, 148, dsp, vis, animPhase);
+    // Подписи секций мелким шрифтом
+    if (activePage == 0) {
+        Gfx::drawText(pixels, panelX + 8, panelY + 4, "GRAIN PARAMETERS", COL_TEXT_DIM, 1);
+        Gfx::drawText(pixels, panelX + 8, midPanelY + 4, "CHAOS ATTRACTOR & MOD MATRIX", COL_TEXT_DIM, 1);
+    } else {
+        Gfx::drawText(pixels, panelX + 8, panelY + 4, "SOUND SOURCE & RING BUFFER", COL_TEXT_DIM, 1);
+        Gfx::drawText(pixels, panelX + 8, midPanelY + 4, "FILTER & DARK SHIMMER REVERB", COL_TEXT_DIM, 1);
+    }
 
-    // 3. Сетка параметров: 2 колонки по 4 строки (186..444 px)
-    int gridY = 186;
-    int colW = 311;
-    int rowH = 62;
-    char valBuf[32];
+    float cellW = static_cast<float>(panelW - 12) / 8.0f; // ~76 px на ячейку
+    char valText[24];
 
-    for (int i = 0; i < 8; ++i) {
-        int paramId = activeTab * 8 + i;
-        int col = i / 4; // 0 = левая колонка (0..3), 1 = правая (4..7)
-        int row = i % 4;
-        int bx = 6 + col * (colW + 6);
-        int by = gridY + row * rowH;
+    for (int i = 0; i < 16; ++i) {
+        int paramId = activePage * 16 + i;
+        int row = i / 8; // 0 или 1
+        int col = i % 8; // 0..7
 
-        bool isSel = (!presetMenuOpen && selectedRow == i);
-        Gfx::fillRect(pixels, bx, by, colW, rowH - 4, isSel ? COL_SEL_BG : COL_PANEL);
-        Gfx::drawRect(pixels, bx, by, colW, rowH - 4, isSel ? COL_ACCENT : COL_BORDER);
+        int cx = panelX + 6 + static_cast<int>((col + 0.5f) * cellW);
+        int cy = (row == 0) ? (panelY + 54) : (midPanelY + 54);
 
-        // Имя параметра и значение
-        if (isSel) {
-            Gfx::drawText(pixels, bx + 8, by + 10, ">", COL_ACCENT, 1);
-        }
-        Gfx::drawText(pixels, bx + 20, by + 10, DspEngine::getParamName(paramId), isSel ? 0xFFFFFFFF : COL_TEXT, 1);
+        bool isSel = (!presetMenuOpen && navArea == 1 && selectedCell == i);
+        float norm = getKnobNormalized(dsp, paramId);
+        formatShortKnobValue(dsp, paramId, valText, sizeof(valText));
 
-        dsp.formatParamValue(paramId, valBuf, sizeof(valBuf));
-        Gfx::drawTextRight(pixels, bx + colW - 10, by + 10, valBuf, isSel ? COL_ACCENT : COL_CYAN, 1);
-
-        // Прогресс-бар для непрерывных параметров
-        float norm = getNormalizedParam(dsp, paramId);
-        int barX = bx + 10;
-        int barY = by + 30;
-        int barW = colW - 20;
-        int barH = 16;
-
-        Gfx::fillRect(pixels, barX, barY, barW, barH, COL_BG);
-        Gfx::drawRect(pixels, barX, barY, barW, barH, COL_BORDER);
+        uint32_t accent = (row == 0) ? COL_ORANGE : COL_ORANGE_DIM;
 
         if (norm >= 0.0f) {
-            int fillW = static_cast<int>(norm * (barW - 4));
-            if (fillW > 0) {
-                Gfx::fillRect(pixels, barX + 2, barY + 2, fillW, barH - 4, isSel ? COL_ACCENT : COL_ACCENT_DIM);
-            }
+            Gfx::drawKnob(
+                pixels, cx, cy, norm,
+                DspEngine::getParamName(paramId),
+                valText,
+                accent, COL_BG_ARC, COL_TEXT_MAIN, COL_MINT,
+                isSel
+            );
         } else {
-            // Для дискретных селекторов рисуем декоративную штриховку
-            Gfx::drawText(pixels, barX + 6, barY + 4, "[ < / > SELECT ]", COL_TEXT_DIM, 1);
+            Gfx::drawSelectorBox(
+                pixels, cx, cy,
+                DspEngine::getParamName(paramId),
+                valText,
+                accent, COL_BG, COL_GRID, COL_MINT,
+                isSel
+            );
         }
     }
 
-    // 4. Нижняя строка подсказок (448..480 px)
-    Gfx::fillRect(pixels, 0, 448, SCREEN_W, 32, COL_PANEL);
-    Gfx::drawLine(pixels, 0, 448, SCREEN_W, 448, COL_BORDER);
-    if (!presetMenuOpen) {
-        Gfx::drawText(pixels, 8, 460,
-            "[L1/R1]TAB  [X]FRZ  [Y]SRC  [A]RESEED  [SEL]RND  [STA]PRESETS",
-            COL_TEXT_DIM, 1);
-    } else {
-        Gfx::drawText(pixels, 8, 460,
-            "[UP/DN]SLOT  [A]LOAD  [X]SAVE  [B/STA]CLOSE  [SEL+STA]EXIT",
-            COL_ACCENT, 1);
+    // Дополнительная строка статуса WAV-сэмпла внизу панели на 2-й странице
+    if (activePage == 1) {
+        std::string wavName = dsp.getCurrentWavName();
+        char wavLine[80];
+        std::snprintf(wavLine, sizeof(wavLine), "SAMPLES/ FILE: %s", wavName.c_str());
+        Gfx::drawText(pixels, panelX + 8, panelY + panelH - 12, wavLine, COL_MINT, 1);
     }
 
-    // 5. Оверлей меню пресетов (если открыто по START)
+    // 5. НИЖНЯЯ СТРОКА ПОДСКАЗОК (y = 465)
+    if (!presetMenuOpen) {
+        Gfx::drawTextCentered(pixels, SCREEN_W / 2, 465,
+            "DPAD:NAV   L1/R1:ADJUST   SEL+L1/R1:FAST   A:RESEED   X:FREEZE   Y:RANDOM",
+            COL_TEXT_DIM, 1);
+    } else {
+        Gfx::drawTextCentered(pixels, SCREEN_W / 2, 465,
+            "DPAD:SELECT SLOT   A:LOAD   X:SAVE   B/START:CLOSE   SEL+START:EXIT",
+            COL_MINT, 1);
+    }
+
+    // 6. МОДАЛЬНОЕ ОКНО ПАМЯТИ ПРЕСЕТОВ (00..99)
     if (presetMenuOpen) {
         int mw = 360;
-        int mh = 240;
+        int mh = 236;
         int mx = (SCREEN_W - mw) / 2;
-        int my = (SCREEN_H - mh) / 2 - 10;
+        int my = (SCREEN_H - mh) / 2;
 
-        Gfx::fillRect(pixels, mx, my, mw, mh, 0xFF0E1117);
-        Gfx::drawRect(pixels, mx, my, mw, mh, COL_ACCENT);
-        Gfx::drawText(pixels, mx + 14, my + 12, ":: PRESET MEMORY (00..99) ::", COL_ACCENT, 1);
-        Gfx::drawLine(pixels, mx + 10, my + 26, mx + mw - 10, my + 26, COL_BORDER);
+        Gfx::fillRect(pixels, mx, my, mw, mh, COL_BG);
+        Gfx::drawRect(pixels, mx, my, mw, mh, COL_MINT);
+        Gfx::fillRect(pixels, mx, my, mw, 18, COL_ORANGE);
+        Gfx::drawTextCentered(pixels, SCREEN_W / 2, my + 5, "PRESET MEMORY SLOTS (00..99)", 0xFF111215, 1);
 
         int startSlot = std::clamp(menuSlotCursor - 4, 0, MAX_PRESETS - 9);
         for (int row = 0; row < 9; ++row) {
             int s = startSlot + row;
-            int ry = my + 34 + row * 21;
+            int ry = my + 26 + row * 22;
             bool cur = (s == menuSlotCursor);
             if (cur) {
-                Gfx::fillRect(pixels, mx + 12, ry - 2, mw - 24, 18, COL_SEL_BG);
-                Gfx::drawRect(pixels, mx + 12, ry - 2, mw - 24, 18, COL_ACCENT);
+                Gfx::fillRect(pixels, mx + 12, ry - 2, mw - 24, 18, COL_PANEL);
+                Gfx::drawRect(pixels, mx + 12, ry - 2, mw - 24, 18, COL_MINT);
             }
             const SynthPreset& info = dsp.getPresetInfo(s);
             char line[48];
-            std::snprintf(line, sizeof(line), "%s SLOT %02d : %s%s",
+            std::snprintf(line, sizeof(line), "%s P%02d : %s%s",
                           cur ? ">" : " ",
                           s,
                           info.name,
                           (s == dsp.getCurrentSlot()) ? " [ACTIVE]" : "");
-            Gfx::drawText(pixels, mx + 18, ry + 3, line, cur ? 0xFFFFFFFF : COL_TEXT, 1);
+            Gfx::drawText(pixels, mx + 18, ry + 3, line, cur ? COL_MINT : COL_TEXT_MAIN, 1);
         }
     }
 }

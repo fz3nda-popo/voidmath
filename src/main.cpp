@@ -51,7 +51,6 @@ int main(int argc, char* argv[]) {
         SCREEN_H
     );
 
-    // Открываем геймпад Anbernic RG35XX Plus
     SDL_Joystick* joy = nullptr;
     if (SDL_NumJoysticks() > 0) {
         joy = SDL_JoystickOpen(0);
@@ -59,7 +58,6 @@ int main(int argc, char* argv[]) {
 
     DspEngine dsp;
 
-    // Настройка аудиопотока 44.1 кГц Float Stereo
     SDL_AudioSpec want{}, have{};
     want.freq = SAMPLE_RATE;
     want.format = AUDIO_F32SYS;
@@ -78,13 +76,18 @@ int main(int argc, char* argv[]) {
     std::vector<uint32_t> frameBuffer(SCREEN_W * SCREEN_H, Ui::COL_BG);
     VisualState visState{};
 
-    int activeTab = TAB_MAIN;
-    int selectedRow = 0; // 0..7 на текущей вкладке
+    // Состояние навигации UI:
+    // activePage: 0 = MAIN+MATH (16 парам.), 1 = SRC+FX (16 парам.)
+    // navArea: 0 = фокус на полосе вкладок (под окнами), 1 = фокус на сетке крутилок (8x2)
+    // selectedCell: 0..15 (row = selectedCell / 8, col = selectedCell % 8)
+    int activePage = 0;
+    int navArea = 1;
+    int selectedCell = 0;
+
     bool presetMenuOpen = false;
     int menuSlotCursor = 0;
     float animPhase = 0.0f;
 
-    // Состояния кнопок и автоповтора крестовины
     bool btnSelectHeld = false;
     bool btnStartHeld = false;
     bool btnL1Held = false;
@@ -96,28 +99,75 @@ int main(int argc, char* argv[]) {
     Uint32 dpadHoldStart = 0;
     Uint32 dpadLastRepeat = 0;
 
-    auto handleDpadStep = [&](int dx, int dy, bool isRepeat) {
+    Uint32 lrHoldStart = 0;
+    Uint32 lrLastRepeat = 0;
+
+    // Изменение выбранного параметра шифтами L1 / R1
+    auto applyAdjust = [&](int dir, bool isRepeat) {
+        if (dir == 0) return;
+
         if (presetMenuOpen) {
-            if (dy != 0) {
-                menuSlotCursor = (menuSlotCursor + dy + MAX_PRESETS) % MAX_PRESETS;
-            }
+            int step = btnSelectHeld ? 10 : 1;
+            menuSlotCursor = (menuSlotCursor + dir * step + MAX_PRESETS) % MAX_PRESETS;
+            return;
+        }
+
+        if (navArea == 0) {
+            activePage = (activePage + dir + 2) % 2;
+            return;
+        }
+
+        int paramId = activePage * 16 + selectedCell;
+        bool fine = btnBHeld || !isRepeat;
+        int repeats = btnSelectHeld ? 4 : 1; // SELECT + L1/R1 = быстрое вращение
+        for (int r = 0; r < repeats; ++r) {
+            dsp.adjustParam(paramId, dir, fine);
+        }
+    };
+
+    // Навигация крестовиной по вкладкам и сетке 8x2
+    auto handleDpadNav = [&](int dx, int dy) {
+        if (presetMenuOpen) {
+            if (dy != 0) menuSlotCursor = (menuSlotCursor + dy + MAX_PRESETS) % MAX_PRESETS;
+            if (dx != 0) menuSlotCursor = (menuSlotCursor + dx * 10 + MAX_PRESETS) % MAX_PRESETS;
+            return;
+        }
+
+        if (navArea == 0) {
             if (dx != 0) {
-                menuSlotCursor = (menuSlotCursor + dx * 10 + MAX_PRESETS) % MAX_PRESETS;
+                activePage = (activePage + dx + 2) % 2;
+            }
+            if (dy > 0) {
+                navArea = 1;
+                selectedCell = (activePage == 0) ? 0 : 4;
+            } else if (dy < 0) {
+                navArea = 1;
+                selectedCell = 8 + ((activePage == 0) ? 0 : 4);
             }
             return;
         }
 
-        if (dy != 0) {
-            // Вертикальная навигация в пределах колонки (0..3 и 4..7)
-            int col = selectedRow / 4;
-            int row = (selectedRow % 4 + dy + 4) % 4;
-            selectedRow = col * 4 + row;
-        }
+        int row = selectedCell / 8;
+        int col = selectedCell % 8;
 
         if (dx != 0) {
-            int paramId = activeTab * 8 + selectedRow;
-            // Зажатая кнопка B включает точную подстройку (Fine)
-            dsp.adjustParam(paramId, dx, btnBHeld || !isRepeat);
+            col = (col + dx + 8) % 8;
+            selectedCell = row * 8 + col;
+        }
+
+        if (dy < 0) {
+            if (row == 1) {
+                selectedCell = col;
+            } else {
+                navArea = 0;
+                activePage = (col < 4) ? 0 : 1;
+            }
+        } else if (dy > 0) {
+            if (row == 0) {
+                selectedCell = 8 + col;
+            } else {
+                navArea = 0;
+            }
         }
     };
 
@@ -146,7 +196,7 @@ int main(int argc, char* argv[]) {
                     dpadHoldStart = now;
                     dpadLastRepeat = now;
                     if (dpadDirX != 0 || dpadDirY != 0) {
-                        handleDpadStep(dpadDirX, dpadDirY, false);
+                        handleDpadNav(dpadDirX, dpadDirY);
                     }
                 }
             } else if (ev.type == SDL_JOYBUTTONDOWN) {
@@ -154,8 +204,6 @@ int main(int argc, char* argv[]) {
 
                 if (btn == JOY_SELECT) btnSelectHeld = true;
                 if (btn == JOY_START)  btnStartHeld = true;
-                if (btn == JOY_L1)     btnL1Held = true;
-                if (btn == JOY_R1)     btnR1Held = true;
                 if (btn == JOY_B)      btnBHeld = true;
 
                 // Быстрый выход по SELECT + START или кнопке MENU
@@ -164,11 +212,26 @@ int main(int argc, char* argv[]) {
                     break;
                 }
 
-                // Громкость
+                // Аппаратные кнопки громкости
                 if (btn == JOY_VOL_UP) {
                     dsp.adjustMasterVolume(0.05f);
                 } else if (btn == JOY_VOL_DOWN) {
                     dsp.adjustMasterVolume(-0.05f);
+                }
+
+                // Изменение параметров по L1 / R1
+                if (btn == JOY_L1) {
+                    btnL1Held = true;
+                    lrHoldStart = now;
+                    lrLastRepeat = now;
+                    applyAdjust(-1, false);
+                    continue;
+                } else if (btn == JOY_R1) {
+                    btnR1Held = true;
+                    lrHoldStart = now;
+                    lrLastRepeat = now;
+                    applyAdjust(1, false);
+                    continue;
                 }
 
                 if (presetMenuOpen) {
@@ -184,38 +247,30 @@ int main(int argc, char* argv[]) {
                     continue;
                 }
 
-                // Навигация между левой и правой колонкой по L2 / R2
+                // Быстрое переключение вкладок по L2 / R2
                 if (btn == JOY_L2 || btn == JOY_R2) {
-                    selectedRow = (selectedRow + 4) % 8;
+                    activePage = (activePage + 1) % 2;
+                    continue;
                 }
 
-                // Переключение вкладок по L1 / R1
-                if (btn == JOY_L1) {
-                    activeTab = (activeTab - 1 + TAB_COUNT) % TAB_COUNT;
-                } else if (btn == JOY_R1) {
-                    activeTab = (activeTab + 1) % TAB_COUNT;
-                }
-
-                // Функциональные кнопки RG35XX+
                 if (btn == JOY_X) {
                     dsp.toggleFreeze();
                 } else if (btn == JOY_Y) {
-                    int nextSrc = (static_cast<int>(dsp.getParam(P_SOURCE)) + 1) % 4;
-                    dsp.setParam(P_SOURCE, static_cast<float>(nextSrc));
-                    dsp.triggerReseed();
+                    if (btnSelectHeld) {
+                        dsp.savePreset(dsp.getCurrentSlot());
+                    } else {
+                        dsp.smartRandomize(-1);
+                    }
                 } else if (btn == JOY_A) {
-                    if (activeTab == TAB_MATH) {
+                    if (navArea == 0) {
+                        activePage = (activePage + 1) % 2;
+                    } else if (activePage == 0 && (selectedCell / 8) == 1) {
                         dsp.resetAttractor();
                     } else {
                         dsp.triggerReseed();
                     }
                 } else if (btn == JOY_SELECT) {
-                    // L1+SELECT или R1+SELECT = рандом только текущей вкладки
-                    if (btnL1Held || btnR1Held) {
-                        dsp.smartRandomize(activeTab);
-                    } else {
-                        dsp.smartRandomize(-1);
-                    }
+                    // Удержание для модификаторов
                 } else if (btn == JOY_START) {
                     menuSlotCursor = dsp.getCurrentSlot();
                     presetMenuOpen = true;
@@ -228,33 +283,41 @@ int main(int argc, char* argv[]) {
                 if (btn == JOY_R1)     btnR1Held = false;
                 if (btn == JOY_B)      btnBHeld = false;
             } else if (ev.type == SDL_KEYDOWN) {
-                // Отладочное управление с клавиатуры при запуске на ПК
+                // Отладка с клавиатуры на ПК
                 switch (ev.key.keysym.sym) {
                     case SDLK_ESCAPE: running = false; break;
-                    case SDLK_UP:     handleDpadStep(0, -1, false); break;
-                    case SDLK_DOWN:   handleDpadStep(0, 1, false); break;
-                    case SDLK_LEFT:   handleDpadStep(-1, 0, false); break;
-                    case SDLK_RIGHT:  handleDpadStep(1, 0, false); break;
-                    case SDLK_q:      activeTab = (activeTab - 1 + TAB_COUNT) % TAB_COUNT; break;
-                    case SDLK_e:      activeTab = (activeTab + 1) % TAB_COUNT; break;
-                    case SDLK_TAB:    selectedRow = (selectedRow + 4) % 8; break;
+                    case SDLK_UP:     handleDpadNav(0, -1); break;
+                    case SDLK_DOWN:   handleDpadNav(0, 1); break;
+                    case SDLK_LEFT:   handleDpadNav(-1, 0); break;
+                    case SDLK_RIGHT:  handleDpadNav(1, 0); break;
+                    case SDLK_q:      applyAdjust(-1, false); break;
+                    case SDLK_e:      applyAdjust(1, false); break;
+                    case SDLK_TAB:    activePage = (activePage + 1) % 2; break;
                     case SDLK_x:      dsp.toggleFreeze(); break;
-                    case SDLK_r:      dsp.smartRandomize(-1); break;
+                    case SDLK_y:      dsp.smartRandomize(-1); break;
                     case SDLK_SPACE:  dsp.triggerReseed(); break;
                     default: break;
                 }
             }
         }
 
-        // Автоповтор при удержании крестовины
+        // Автоповтор крестовины при удержании
         if ((dpadDirX != 0 || dpadDirY != 0) && (now - dpadHoldStart > 260)) {
-            if (now - dpadLastRepeat >= 45) {
+            if (now - dpadLastRepeat >= 110) {
                 dpadLastRepeat = now;
-                handleDpadStep(dpadDirX, dpadDirY, true);
+                handleDpadNav(dpadDirX, dpadDirY);
             }
         }
 
-        // Медленное вращение 3D-проекции аттрактора
+        // Плавный автоповтор вращения крутилки при удержании L1 или R1
+        int lrDir = (btnR1Held ? 1 : 0) - (btnL1Held ? 1 : 0);
+        if (lrDir != 0 && (now - lrHoldStart > 220)) {
+            if (now - lrLastRepeat >= 35) {
+                lrLastRepeat = now;
+                applyAdjust(lrDir, true);
+            }
+        }
+
         animPhase += 0.015f;
         if (animPhase > 6.283185f) animPhase -= 6.283185f;
 
@@ -263,8 +326,9 @@ int main(int argc, char* argv[]) {
             frameBuffer.data(),
             dsp,
             visState,
-            activeTab,
-            selectedRow,
+            activePage,
+            navArea,
+            selectedCell,
             presetMenuOpen,
             menuSlotCursor,
             animPhase
@@ -275,7 +339,7 @@ int main(int argc, char* argv[]) {
         SDL_RenderCopy(renderer, screenTex, nullptr, nullptr);
         SDL_RenderPresent(renderer);
 
-        SDL_Delay(16); // ~60 FPS
+        SDL_Delay(16);
     }
 
     if (audioDev != 0) {
