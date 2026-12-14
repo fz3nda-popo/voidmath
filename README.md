@@ -1,4 +1,4 @@
-# Voidmath
+# VoidMath
 
 **Voidmath** is a standalone 64-voice granular synthesizer and chaotic dark-ambient generator built specifically for the **Anbernic RG35XX Plus** (640×480, ARM64 / Knulli / muOS).
 
