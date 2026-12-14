@@ -2,11 +2,16 @@
 
 **Voidmath** is a standalone 64-voice granular synthesizer and chaotic dark-ambient generator built specifically for the **Anbernic RG35XX Plus** (640×480, ARM64 / Knulli / muOS).
 
+<img width="640" height="480" alt="voidmath_index" src="https://github.com/user-attachments/assets/49f25845-4321-44dc-bd26-9dd483043e98" />
+
 Inspired by hardware chaos synths and tactile groovebox interfaces, Voidmath combines a real-time granular engine with 3D strange attractors, internal drone/FM sound sources, a WAV sample browser, and a lush dark shimmer reverb.
 
 ---
 
 ## Features
+
+<img width="640" height="480" alt="voidmath_p2" src="https://github.com/user-attachments/assets/c21a0af7-0bf2-4baa-a2b0-c537ba2fab7b" />
+
 
 * **64-Voice Granular Engine:** Real-time ring buffer (up to 8 seconds) with Hermite cubic interpolation, Hann/Tukey/Triangle grain envelopes, reverse grain probability, stereo spread, and `1/sqrt(N)` density gain compensation.
 * **4 Mathematical Chaos Attractors:** Real-time differential equation solvers (**Aizawa**, **Lorenz**, **Rössler**, **Thomas**) with 3D phase-portrait visualization and an X/Y/Z modulation matrix routed to Position, Quantized Pitch, Density, Filter Cutoff, or Pan.
@@ -41,6 +46,8 @@ Inspired by hardware chaos synths and tactile groovebox interfaces, Voidmath com
 ---
 
 ## Installation (Knulli / muOS)
+
+<img width="640" height="480" alt="voidmath_files" src="https://github.com/user-attachments/assets/f8ca4716-e82f-49fa-9236-d75ff1b081b4" />
 
 1. Download the latest `Voidmath-RG35XXPlus-ARM64` release archive from **Releases** or **Actions**.
 2. Copy `Voidmath.sh` and the `Voidmath/` folder to your SD card under `roms/ports/`:
