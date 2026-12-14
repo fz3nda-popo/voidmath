@@ -231,10 +231,32 @@ int main(int argc, char* argv[]) {
                 }
 
                 if (btn == JOY_VOL_UP) {
-                    dsp.adjustMasterVolume(0.05f);
+                    if (btnSelectHeld) {
+                        for (int idx = 1; idx <= 999; ++idx) {
+                            char shotName[64];
+                            std::snprintf(shotName, sizeof(shotName), "shot_%03d.bmp", idx);
+                            FILE* check = std::fopen(shotName, "rb");
+                            if (check) {
+                                std::fclose(check);
+                                continue;
+                            }
+                            SDL_Surface* surf = SDL_CreateRGBSurfaceFrom(
+                                frameBuffer.data(), SCREEN_W, SCREEN_H, 32,
+                                SCREEN_W * 4, 0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000
+                            );
+                            if (surf) {
+                                SDL_SaveBMP(surf, shotName);
+                                SDL_FreeSurface(surf);
+                            }
+                            break;
+                        }
+                    } else {
+                        dsp.adjustMasterVolume(0.05f);
+                    }
                 } else if (btn == JOY_VOL_DOWN) {
                     dsp.adjustMasterVolume(-0.05f);
                 }
+
 
                 if (btn == JOY_L1) {
                     btnL1Held = true;
