@@ -349,7 +349,7 @@ inline void renderMainUi(
         int col = i % 8;
 
         int cx = panelX + 6 + (int)((col + 0.5f) * cellW);
-        int cy = (row == 0) ? (panelY + 82) : (midPanelY + 82);
+        int cy = (row == 0) ? (panelY + 77) : (midPanelY + 77);
 
         bool isSel = (!anyModal && navArea == 1 && selectedCell == i);
         float norm = getKnobNormalized(dsp, paramId);
