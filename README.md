@@ -4,6 +4,7 @@
 
 <img width="640" height="480" alt="voidmath_index" src="https://github.com/user-attachments/assets/49f25845-4321-44dc-bd26-9dd483043e98" />
 
+
 Inspired by hardware chaos synths and tactile groovebox interfaces, Voidmath combines a real-time granular engine with 3D strange attractors, internal drone/FM sound sources, a WAV sample browser, and a lush dark shimmer reverb.
 
 ---
@@ -11,6 +12,7 @@ Inspired by hardware chaos synths and tactile groovebox interfaces, Voidmath com
 ## Features
 
 <img width="640" height="480" alt="voidmath_p2" src="https://github.com/user-attachments/assets/c21a0af7-0bf2-4baa-a2b0-c537ba2fab7b" />
+
 
 
 * **64-Voice Granular Engine:** Real-time ring buffer (up to 8 seconds) with Hermite cubic interpolation, Hann/Tukey/Triangle grain envelopes, reverse grain probability, stereo spread, and `1/sqrt(N)` density gain compensation.
@@ -60,6 +62,7 @@ Inspired by hardware chaos synths and tactile groovebox interfaces, Voidmath com
 3. *(Optional)* Place any **16-bit PCM WAV** files (mono or stereo, 8–96 kHz, up to 20 seconds) into `roms/ports/Voidmath/samples/`.
 
 <img width="640" height="480" alt="voidmath_files" src="https://github.com/user-attachments/assets/f8ca4716-e82f-49fa-9236-d75ff1b081b4" />
+
    
 5. Refresh your game list in Knulli and launch **Voidmath** from the **Ports** section.
 
