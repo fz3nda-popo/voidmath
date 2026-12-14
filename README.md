@@ -47,8 +47,6 @@ Inspired by hardware chaos synths and tactile groovebox interfaces, Voidmath com
 
 ## Installation (Knulli / muOS)
 
-<img width="640" height="480" alt="voidmath_files" src="https://github.com/user-attachments/assets/f8ca4716-e82f-49fa-9236-d75ff1b081b4" />
-
 1. Download the latest `Voidmath-RG35XXPlus-ARM64` release archive from **Releases** or **Actions**.
 2. Copy `Voidmath.sh` and the `Voidmath/` folder to your SD card under `roms/ports/`:
    ```text
@@ -60,7 +58,10 @@ Inspired by hardware chaos synths and tactile groovebox interfaces, Voidmath com
            └── your_pad.wav
    ```
 3. *(Optional)* Place any **16-bit PCM WAV** files (mono or stereo, 8–96 kHz, up to 20 seconds) into `roms/ports/Voidmath/samples/`.
-4. Refresh your game list in Knulli and launch **Voidmath** from the **Ports** section.
+
+<img width="640" height="480" alt="voidmath_files" src="https://github.com/user-attachments/assets/f8ca4716-e82f-49fa-9236-d75ff1b081b4" />
+   
+5. Refresh your game list in Knulli and launch **Voidmath** from the **Ports** section.
 
 ---
 
